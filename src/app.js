@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { CATALOG, PALETTES, buildPiece } from './furniture.js';
-import { rectOf, inside, snapToWalls, conflicts } from './layout.js';
+import { rectOf, inside, snapToWalls, conflicts, touches } from './layout.js';
 import { Panel } from './panel.js';
 
 const $ = (id) => document.getElementById(id);
@@ -153,6 +153,8 @@ function act(a) {
   if (cmd === 'exit') { renderer.xr.getSession()?.end(); return; }
   if (cmd === 'scan') { scanRoom(); return; }
   if (cmd === 'hide') { hidePanel(); return; }
+  if (cmd === 'floor') { shiftFloor(+arg / 100); return; }
+  if (cmd === 'wall') { shiftWall(+arg / 100); return; }
   if (cmd !== 'add' && cmd !== 'clear' && !sel) return;
   remember();
   if (cmd === 'add') {
@@ -350,13 +352,42 @@ function movePanel(p) {
   m.position.copy(at).sub(g.offset.clone().applyQuaternion(m.quaternion));
   m.updateMatrixWorld();
 }
+// ---------- Feinabgleich ----------
+// Der Raumscan der Quest liegt oft ein paar Zentimeter neben der echten Fläche.
+// Die Korrektur gilt für den Boden und je Wand und wird gespeichert.
+let floorY = 0, calib = { floor: 0, walls: [] };
+const round = (m) => Math.round(m * 1000) / 1000;
+const placeFloor = () => { room.position.y = floorY + calib.floor; shadowFloor.position.y = room.position.y + 0.001; };
+const wallFix = (nx, nz, k) => calib.walls.find((w) => w.nx * nx + w.nz * nz > 0.97 && Math.abs(w.k - k) < 0.12);
+function wallOfSelection() {
+  if (!sel) return null;
+  const facing = (w) => Math.sin(sel.yaw) * w.nx + Math.cos(sel.yaw) * w.nz;
+  return walls.filter((w) => touches(sel, w)).sort((a, b) => facing(b) - facing(a))[0] ?? null;
+}
+function shiftFloor(d) {
+  const next = round(THREE.MathUtils.clamp(calib.floor + d, -0.3, 0.3)); d = next - calib.floor;
+  // Was auf einem echten Tisch steht, bleibt auf dessen Höhe.
+  for (const q of pieces) if (q.y > 0.01 && !pieces.some((t) => riders(t).includes(q))) { q.y -= d; sync(q); }
+  for (const s of surfaces) s.y -= d;
+  calib.floor = next; placeFloor(); store.set('abgleich', calib); refresh();
+}
+function shiftWall(d) {
+  const w = wallOfSelection(); if (!w) return;
+  let fix = wallFix(w.nx, w.nz, w.k);
+  if (!fix) calib.walls.push(fix = { nx: w.nx, nz: w.nz, k: w.k, off: 0 });
+  const next = round(THREE.MathUtils.clamp(fix.off + d, -0.3, 0.3)); d = next - fix.off;
+  const along = pieces.filter((p) => touches(p, w));
+  fix.off = w.off = next; w.x += w.nx * d; w.z += w.nz * d;
+  for (const p of along) moveTo(p, p.x + w.nx * d, p.z + w.nz * d, p.yaw);
+  store.set('abgleich', calib); refresh();
+}
 function scanRoom() {
   const s = renderer.xr.getSession();
   if (!s?.initiateRoomCapture || scanned) return;
   scanned = true; s.initiateRoomCapture().catch(() => {}); drawUI();
 }
 function readPlanes(frame, ref) {
-  const found = [], tops = [];
+  const found = [], tops = []; let floor = null;
   const cam = room.worldToLocal(renderer.xr.getCamera().getWorldPosition(new THREE.Vector3()));
   const m = new THREE.Matrix4(), toRoom = new THREE.Matrix4().copy(room.matrixWorld).invert();
   for (const pl of frame.detectedPlanes ?? []) {
@@ -371,14 +402,19 @@ function readPlanes(frame, ref) {
       const u = new THREE.Vector3(n.z, 0, -n.x), s = pts.map((q) => q.dot(u)), lo = Math.min(...s), hi = Math.max(...s), k = pts[0].dot(n);
       const x = n.x * k + u.x * (lo + hi) / 2, z = n.z * k + u.z * (lo + hi) / 2;
       if ((cam.x - x) * n.x + (cam.z - z) * n.z < 0) n.negate();
-      found.push({ x, z, ux: u.x, uz: u.z, hx: (hi - lo) / 2, hz: 0.005, nx: n.x, nz: n.z, y0: Math.min(...pts.map((q) => q.y)), y1: Math.max(...pts.map((q) => q.y)) });
-    } else if (!/floor|ceiling/i.test(lbl ?? '') && pts[0].y > 0.2 && pts[0].y < 1.6) {
+      const nk = x * n.x + z * n.z, off = wallFix(n.x, n.z, nk)?.off ?? 0;
+      found.push({ k: nk, off, x: x + n.x * off, z: z + n.z * off, ux: u.x, uz: u.z, hx: (hi - lo) / 2, hz: 0.005, nx: n.x, nz: n.z, y0: Math.min(...pts.map((q) => q.y)), y1: Math.max(...pts.map((q) => q.y)) });
+    } else if (/floor/i.test(lbl ?? '') || (!lbl && Math.abs(pts[0].y) < 0.2)) {
+      const y = pts[0].y + room.position.y;
+      if (Math.abs(y) < 0.5 && (floor === null || y < floor)) floor = y;
+    } else if (!/ceiling/i.test(lbl ?? '') && pts[0].y > 0.2 && pts[0].y < 1.6) {
       const ux = new THREE.Vector3().setFromMatrixColumn(m, 0), l = Math.hypot(ux.x, ux.z) || 1, X = pl.polygon.map((q) => q.x), Z = pl.polygon.map((q) => q.z);
       const c = new THREE.Vector3((Math.min(...X) + Math.max(...X)) / 2, 0, (Math.min(...Z) + Math.max(...Z)) / 2).applyMatrix4(m);
       tops.push({ x: c.x, z: c.z, y: c.y, ux: ux.x / l, uz: ux.z / l, hx: (Math.max(...X) - Math.min(...X)) / 2, hz: (Math.max(...Z) - Math.min(...Z)) / 2 });
     }
   }
   const changed = found.length !== walls.length;
+  if (floor !== null && Math.abs(floor - floorY) > 0.002) { for (const s of tops) s.y -= floor - floorY; floorY = floor; placeFloor(); }
   walls = found; surfaces = tops;
   if (changed) { drawUI(); drawSelection(); }
 }
@@ -386,7 +422,7 @@ async function makeAnchor(frame, ref) {
   anchorState = 'pending';
   try {
     const a = await frame.createAnchor(new XRRigidTransform({ x: 0, y: 0, z: 0 }), ref);
-    anchor = a; anchorState = 'ready';
+    anchor = a; anchorState = 'ready'; calib.walls = []; // Wandkorrekturen gelten nur relativ zum alten Anker
     const old = store.get('anker');
     const handle = await a.requestPersistentHandle?.();
     if (handle) { store.set('anker', handle); if (old) renderer.xr.getSession()?.deletePersistentAnchor?.(old).catch(() => {}); }
@@ -407,7 +443,7 @@ function updateAnchor(frame, ref, session) {
   if (pose) {
     const { position: q, orientation: o } = pose.transform;
     v.set(0, 0, 1).applyQuaternion(new THREE.Quaternion(o.x, o.y, o.z, o.w));
-    room.position.set(q.x, 0, q.z); room.rotation.y = Math.atan2(v.x, v.z);
+    room.position.x = q.x; room.position.z = q.z; room.rotation.y = Math.atan2(v.x, v.z);
   }
   room.visible = anchorState !== 'restoring' && (anchorState !== 'ready' || !!pose || room.visible);
   room.updateMatrixWorld(true);
@@ -451,7 +487,8 @@ async function startAR() {
       requiredFeatures: ['local-floor'], optionalFeatures: ['plane-detection', 'anchors', 'hand-tracking'],
     });
     save();
-    inAR = true; walls = []; surfaces = []; history = []; anchor = null; anchorState = 'none'; scanned = false; panelPlaced = false; lastPlanes = 0; sessionStart = performance.now();
+    inAR = true; walls = []; surfaces = []; history = []; anchor = null; anchorState = 'none'; scanned = false; panelPlaced = false; lastPlanes = 0; floorY = 0;
+    calib = { floor: 0, walls: [], ...store.get('abgleich') }; placeFloor(); sessionStart = performance.now();
     stage.visible = false; shadowFloor.visible = true; scene.background = null; orbit.enabled = false;
     label.scale.set(0.5, 0.115, 1);
     session.addEventListener('end', endAR);
@@ -476,7 +513,7 @@ function endAR() {
 const note = (s) => { $('note').textContent = s; };
 function drawUI() {
   if (!panel) return;
-  if (inAR) { panel.draw({ sel, canUndo: history.length > 0, walls: walls.length, canScan: !scanned && !!renderer.xr.getSession()?.initiateRoomCapture }); return; }
+  if (inAR) { panel.draw({ sel, floor: Math.round(calib.floor * 100), wall: (() => { const w = wallOfSelection(); return w ? Math.round(w.off * 100) : null; })(), canUndo: history.length > 0, walls: walls.length, canScan: !scanned && !!renderer.xr.getSession()?.initiateRoomCapture }); return; }
   $('undo').disabled = !history.length;
   $('edit').hidden = !sel; $('hint').hidden = !!sel;
   if (!sel) return;

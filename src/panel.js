@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { CATALOG, PALETTES } from './furniture.js';
 
 // Der Inhalt beginnt unter der Griffleiste, deren Flächen negative y-Werte haben.
-const W = 1440, HEAD = 110, H = 1130 + HEAD, INK = '#10292d', CORAL = '#ff6b4a', PAPER = '#ffffff', SOFT = '#e4efee';
+const W = 1440, HEAD = 110, BODY = 1240, H = BODY + HEAD, INK = '#10292d', CORAL = '#ff6b4a', PAPER = '#ffffff', SOFT = '#e4efee';
 const cm = (m) => Math.round(m * 100);
 
 export class Panel {
@@ -83,7 +83,15 @@ export class Panel {
       text('Menü ausgeblendet? Kurz ins Leere tippen', 40, top + 226, 32, '#3d5a5e');
       text('oder am Controller A oder X drücken.', 40, top + 270, 32, '#3d5a5e');
     }
-    if (!s || !CATALOG[s.type].custom) button('AR beenden', 'exit', W - 40 - 300, H - HEAD - 118, 300, 84, { primary: true });
+    // Feinabgleich: Minus rückt Möbel näher an die echte Fläche
+    const by = BODY - 126;
+    g.fillStyle = SOFT; g.fillRect(40, by - 20, W - 80, 3);
+    [['Boden', 'floor', state.floor, true], ['Wand', 'wall', state.wall ?? 0, state.wall !== null]].forEach(([l, id, val, on], i) => {
+      const x = 40 + i * 490;
+      button('−', `${id}:-1`, x, by, 92, 92, { on }); button('+', `${id}:1`, x + 368, by, 92, 92, { on });
+      text(on ? `${l} ${val > 0 ? '+' : val < 0 ? '−' : ''}${Math.abs(val)} cm` : `${l}: kein Kontakt`, x + 230, by + 48, on ? 31 : 27, on ? INK : '#5f7a7c', 600, 'center');
+    });
+    button('AR beenden', 'exit', W - 40 - 330, by, 330, 92, { primary: true });
     this.tex.needsUpdate = true;
   }
 }

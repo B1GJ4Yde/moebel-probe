@@ -15,21 +15,34 @@ export function inside(r, x, z) {
   return Math.abs(dx * r.ux + dz * r.uz) <= r.hx && Math.abs(-dx * r.uz + dz * r.ux) <= r.hz;
 }
 // Wand: {x,z,ux,uz,hx,hz,nx,nz,y0,y1}, n zeigt in den Raum.
+// Die erste Wand (am liebsten die im Rücken) richtet aus. Weitere Wände verschieben nur noch,
+// sonst würde in einer nicht ganz rechtwinkligen Ecke an der ersten Wand ein Spalt entstehen.
 export function snapToWalls(p, x, z, yaw, walls, dist = 0.14, ang = 0.26) {
-  let snapped = false;
+  const near = [];
   for (const w of walls) {
     if (w.y0 > p.dim[1]) continue;
-    let r = Math.atan2(w.nx, w.nz) - yaw;
-    const k = Math.round(r / (Math.PI / 2));
-    r -= k * Math.PI / 2;
-    if (Math.abs(r) > ang) continue;
-    const half = (k % 2 ? p.dim[0] : p.dim[2]) / 2;
-    const dx = x - w.x, dz = z - w.z, gap = dx * w.nx + dz * w.nz - half;
-    if (Math.abs(gap) > dist || Math.abs(dx * w.ux + dz * w.uz) > w.hx + 0.1) continue;
-    yaw += r; x -= gap * w.nx; z -= gap * w.nz; snapped = true;
+    const turn = Math.atan2(w.nx, w.nz) - yaw, k = Math.round(turn / (Math.PI / 2)), r = turn - k * Math.PI / 2;
+    const gap = wallGap(p, w, x, z, yaw + r);
+    if (Math.abs(r) <= ang && Math.abs(gap) <= dist && alongWall(w, x, z)) near.push({ w, r, rank: (k % 4 ? 1 : 0) + Math.abs(gap) });
   }
-  return { x, z, yaw, snapped };
+  near.sort((a, b) => a.rank - b.rank);
+  if (near.length) yaw += near[0].r;
+  // Mehrere Durchgänge, weil das Rücken an eine schräge Wand die andere wieder minimal löst
+  for (let i = 0; i < 6; i++) near.forEach(({ w }) => {
+    const gap = wallGap(p, w, x, z, yaw);
+    if (Math.abs(gap) > dist) return;
+    x -= gap * w.nx; z -= gap * w.nz;
+  });
+  return { x, z, yaw, snapped: near.length > 0 };
 }
+const alongWall = (w, x, z) => Math.abs((x - w.x) * w.ux + (z - w.z) * w.uz) <= w.hx + 0.1;
+// Abstand zwischen Wand und nächstem Punkt des Möbels, negativ = steckt in der Wand
+export function wallGap(p, w, x = p.x, z = p.z, yaw = p.yaw) {
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  const ext = p.dim[0] / 2 * Math.abs(c * w.nx - s * w.nz) + p.dim[2] / 2 * Math.abs(s * w.nx + c * w.nz);
+  return (x - w.x) * w.nx + (z - w.z) * w.nz - ext;
+}
+export const touches = (p, w) => !p.flat && Math.abs(wallGap(p, w)) < 0.004 && alongWall(w, p.x, p.z);
 export function conflicts(p, pieces, walls) {
   if (p.flat) return null;
   const r = rectOf(p);
