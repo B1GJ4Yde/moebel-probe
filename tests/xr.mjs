@@ -1,0 +1,47 @@
+import {launch,URL_,ok} from './common.mjs';
+const mode=process.argv[2];
+const b=await launch(),p=await b.newPage({viewport:{width:1100,height:900}});p.on('pageerror',e=>console.log('ERR',e.stack.slice(0,500)));p.on('console',m=>m.type()==='error'&&console.log('con',m.text().slice(0,300)));
+await p.addInitScript({path:'node_modules/iwer/build/iwer.js'});
+await p.addInitScript((mode)=>{
+ const d=window.__d=new IWER.XRDevice(IWER.metaQuest3);d.installRuntime({forceInstall:true});d.stereoEnabled=false;
+ const T=(p,q)=>new IWER.XRRigidTransform({x:p[0],y:p[1],z:p[2]},{x:q[0],y:q[1],z:q[2],w:q[3]}),P=(a,b)=>[[-a,-b],[a,-b],[a,b],[-a,b]].map(([x,z])=>new DOMPointReadOnly(x,0,z)),s=Math.SQRT1_2;
+ const planes=new Set([new IWER.NativePlane(T([0,1.25,-2.6],[s,0,0,s]),P(2.5,1.25),'wall'),new IWER.NativePlane(T([-2.4,1.25,0],[0,0,-s,s]),P(1.25,2.6),'wall'),new IWER.NativePlane(T([1.5,.74,-1.6],[0,0,0,1]),P(.5,.35),'table'),new IWER.NativePlane(T([0,0,0],[0,0,0,1]),P(2.4,2.6),'floor')]);
+ d.installSEM(class{constructor(){this.trackedPlanes=planes;this.trackedMeshes=new Set();this.environmentCanvas=document.createElement('canvas')}render(){}});
+ d.position.set(0,1.6,0);d.primaryInputMode=mode;
+ window.aim=(h,o,t)=>{const c=mode==='hand'?d.hands[h]:d.controllers[h];const v=[t[0]-o[0],t[1]-o[1],t[2]-o[2]],l=Math.hypot(...v),y=Math.atan2(-v[0],-v[2])/2,x=Math.asin(v[1]/l)/2;c.position.set(...o);c.quaternion.set(Math.cos(y)*Math.sin(x),Math.sin(y)*Math.cos(x),-Math.sin(y)*Math.sin(x),Math.cos(y)*Math.cos(x))};
+ window.trig=(h,v)=>mode==='hand'?d.hands[h].updatePinchValue(v):d.controllers[h].updateButtonValue('trigger',v);
+},mode);
+await p.goto(URL_);await p.waitForTimeout(1000);
+const w=(ms=350)=>p.waitForTimeout(ms),st=()=>p.evaluate(()=>__app.pieces.map(q=>({t:q.type,x:q.x,y:q.y,z:q.z,yaw:q.yaw,c:q.c})));
+const O=[.2,1.25,-.25],L=[-.25,1.2,-.25];
+const aim=(t,h='right',o=h==='right'?O:L)=>p.evaluate(([h,o,t])=>aim(h,o,t),[h,o,t]),trig=async(v,h='right')=>{await p.evaluate(([h,v])=>trig(h,v),[h,v]);await w()};
+const btn=(act)=>p.evaluate(a=>{const P=__app.panel,r=P.areas.find(r=>r.act===a);if(!r)return null;const v=P.mesh.position.clone().set(((r.x+r.w/2)/1440-.5)*.86,(.5-(r.y+r.h/2)/1130)*.86*1130/1440,0);P.mesh.localToWorld(v);return v.toArray()},act);
+const tap=async a=>{const t=await btn(a);if(!t)return ok('Knopf '+a,false);await aim(t);await w(150);await trig(1);await trig(0)};
+await p.evaluate(()=>{window.__bg=document.createElement('div')});
+await p.click('#ar',{timeout:4000});await w(2500);
+ok('Sitzung läuft, Wände, Tisch',await p.evaluate(()=>__app.renderer.xr.isPresenting&&__app.walls.length===2&&__app.surfaces.length===1),await p.evaluate(()=>JSON.stringify([__app.walls,__app.surfaces])));
+ok('Anker',await p.evaluate(()=>__app.anchorState)==='ready');
+await p.screenshot({path:mode+'1.png'});
+await tap('add:sofa');let s=await st();ok('Sofa über Bedienfeld',s.length===1,JSON.stringify(s));
+await aim([s[0].x,.4,s[0].z+.1]);await w();await trig(1);await aim([.3,.35,-2.2]);await w(500);await trig(0);s=await st();
+ok('Sofa rastet an Wand ein',Math.abs(s[0].z+2.14)<.01&&Math.abs(s[0].yaw)<.01,JSON.stringify(s[0]));
+await p.screenshot({path:mode+'2.png'});
+// Herausziehen aus dem Bedienfeld auf den echten Tisch
+await aim(await btn('add:pflanze'));await w(150);await trig(1);await aim([1.5,.74,-1.6]);await w(500);await trig(0);s=await st();
+ok('Pflanze auf echtem Tisch',s[1]&&Math.abs(s[1].y-.74)<.01,JSON.stringify(s[1]));
+// zweihändig drehen
+await tap('add:sessel');s=await st();const a=s[2];await aim([a.x,.35,a.z]);await w();await trig(1);
+await aim([-.2,1.2,-3],'left');await w(200);await trig(1,'left');await aim([0,1.2,-3],'left',[-.05,1.2,-.25]);await w(400);await trig(0,'left');await trig(0);s=await st();
+ok('Zweihändig drehen',Math.abs(s[2].yaw-a.yaw)>.5,`${a.yaw} -> ${s[2].yaw}`);
+await tap('color:3');s=await st();ok('Farbe',s[2].c===3);
+await p.screenshot({path:mode+'3.png'});
+const before=await p.evaluate(()=>__app.panel.mesh.position.toArray());
+await p.evaluate(()=>{__d.quaternion.set(0,.3826834,0,.9238795)});await aim([0,3,-1]);await w(200);
+await p.evaluate(()=>new Promise(r=>{trig('right',1);setTimeout(()=>{trig('right',0);setTimeout(r,200)},120)}));
+const after=await p.evaluate(()=>__app.panel.mesh.position.toArray());ok('Tippen ins Leere holt Bedienfeld',Math.hypot(...before.map((v,i)=>v-after[i]))>.1);
+await p.evaluate(()=>{__d.quaternion.set(0,0,0,1)});
+await tap('exit');await w(500);
+ok('Zurück zur Vorschau',await p.evaluate(()=>!__app.renderer.xr.isPresenting&&__app.pieces.length===7));
+await p.reload();await w(1000);await p.evaluate(()=>{__d.position.set(.5,1.6,.3)});await p.click('#ar');await w(2500);const r=await st();
+ok('Möbel nach Neustart am selben Platz',r.length===3&&Math.abs(r[0].z+2.14)<.01&&await p.evaluate(()=>__app.anchorState==='ready'&&__app.room.position.length()<.01),JSON.stringify(await p.evaluate(()=>__app.room.position.toArray())));
+await b.close();

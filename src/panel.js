@@ -1,0 +1,80 @@
+// Schwebendes Bedienfeld in AR: eine Canvas-Textur mit antippbaren Flächen.
+import * as THREE from 'three';
+import { CATALOG, PALETTES } from './furniture.js';
+
+const W = 1440, H = 1130, INK = '#10292d', CORAL = '#ff6b4a', PAPER = '#ffffff', SOFT = '#e4efee';
+const cm = (m) => Math.round(m * 100);
+
+export class Panel {
+  constructor(thumbs) {
+    this.thumbs = thumbs; this.areas = []; this.hover = null;
+    this.canvas = document.createElement('canvas'); this.canvas.width = W; this.canvas.height = H;
+    this.tex = new THREE.CanvasTexture(this.canvas); this.tex.colorSpace = THREE.SRGBColorSpace; this.tex.anisotropy = 4;
+    this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.86, 0.86 * H / W), new THREE.MeshBasicMaterial({ map: this.tex, transparent: true, toneMapped: false }));
+    this.mesh.renderOrder = 5;
+  }
+  actAt(uv) {
+    const x = uv.x * W, y = (1 - uv.y) * H;
+    return this.areas.find((a) => x >= a.x && x <= a.x + a.w && y >= a.y && y <= a.y + a.h)?.act ?? null;
+  }
+  setHover(act) { if (act !== this.hover) { this.hover = act; this.draw(this.state); } }
+  draw(state) {
+    this.state = state; this.areas = [];
+    const g = this.canvas.getContext('2d');
+    const rr = (x, y, w, h, r, fill) => { g.beginPath(); g.roundRect(x, y, w, h, r); g.fillStyle = fill; g.fill(); };
+    const text = (s, x, y, size, color = INK, weight = 500, align = 'left') => {
+      g.font = `${weight} ${size}px system-ui, Roboto, sans-serif`; g.fillStyle = color; g.textAlign = align; g.textBaseline = 'middle'; g.fillText(s, x, y);
+    };
+    const button = (label, act, x, y, w, h, { on = true, primary = false } = {}) => {
+      const hov = on && this.hover === act;
+      rr(x, y, w, h, 22, hov ? CORAL : primary ? INK : SOFT);
+      text(label, x + w / 2, y + h / 2 + 2, 32, !on ? '#8fa5a6' : hov ? INK : primary ? '#fff' : INK, 600, 'center');
+      if (on) this.areas.push({ x, y, w, h, act });
+    };
+    g.clearRect(0, 0, W, H);
+    rr(0, 0, W, H, 48, PAPER);
+
+    const cols = 5, gap = 16, tw = (W - 80 - gap * (cols - 1)) / cols, th = 214;
+    Object.entries(CATALOG).forEach(([type, d], i) => {
+      const x = 40 + (i % cols) * (tw + gap), y = 40 + Math.floor(i / cols) * (th + gap), act = 'add:' + type;
+      const hov = this.hover === act;
+      rr(x, y, tw, th, 26, hov ? CORAL : SOFT);
+      const t = this.thumbs[type]; if (t) g.drawImage(t, x + (tw - 184) / 2, y + 4, 184, 138);
+      text(d.name, x + tw / 2, y + 158, 30, INK, 650, 'center');
+      text(`${cm(d.dim[0])} × ${cm(d.dim[2])} cm`, x + tw / 2, y + 191, 24, '#3d5a5e', 500, 'center');
+      this.areas.push({ x, y, w: tw, h: th, act });
+    });
+    // Die zwei freien Kacheln der letzten Reihe
+    const fx = 40 + 3 * (tw + gap), fy = 40 + 2 * (th + gap), fw = 2 * tw + gap;
+    button('Rückgängig', 'undo', fx, fy, fw, 99, { on: state.canUndo });
+    button(state.walls ? `${state.walls} Wände erkannt` : 'Raum scannen', 'scan', fx, fy + 115, fw, 99, { on: !state.walls && state.canScan });
+
+    const top = 744, s = state.sel;
+    g.fillStyle = SOFT; g.fillRect(40, top - 8, W - 80, 3);
+    if (s) {
+      text(s.name, 40, top + 50, 46, INK, 750);
+      text(`${cm(s.dim[0])} breit, ${cm(s.dim[2])} tief, ${cm(s.dim[1])} hoch (cm)`, 40, top + 102, 30, '#3d5a5e');
+      PALETTES[CATALOG[s.type].pal].forEach(([, col], i) => {
+        const x = W - 40 - 96 * (5 - i) + 8, act = 'color:' + i;
+        rr(x - 4, top + 26, 88, 88, 44, s.c === i || this.hover === act ? CORAL : '#c9d8d8');
+        rr(x + 4, top + 34, 72, 72, 36, col);
+        this.areas.push({ x: x - 4, y: top + 26, w: 88, h: 88, act });
+      });
+      const y = top + 142, bw = 256;
+      [['↺ 15°', 'rot:15'], ['↻ 15°', 'rot:-15'], ['90° drehen', 'rot:90'], ['Kopieren', 'dup'], ['Löschen', 'del']]
+        .forEach(([l, a], i) => button(l, a, 40 + i * (bw + 20), y, bw, 92));
+      if (CATALOG[s.type].custom) ['Breite', 'Tiefe', 'Höhe'].forEach((l, i) => {
+        const ax = [0, 2, 1][i], x = 40 + i * 460;
+        button('−', `dim:${ax}:-5`, x, y + 112, 92, 92); button('+', `dim:${ax}:5`, x + 348, y + 112, 92, 92);
+        text(`${l} ${cm(s.dim[ax])} cm`, x + 220, y + 160, 31, INK, 600, 'center');
+      });
+    } else {
+      text('Möbel antippen und in den Raum ziehen.', 40, top + 58, 42, INK, 700);
+      text('Halten und bewegen verschiebt. Zum Drehen zusätzlich die zweite Hand', 40, top + 120, 32, '#3d5a5e');
+      text('zusammenkneifen und seitlich bewegen, oder den Stick benutzen.', 40, top + 164, 32, '#3d5a5e');
+      text('Kurz ins Leere tippen holt dieses Bedienfeld zu dir.', 40, top + 226, 32, '#3d5a5e');
+    }
+    if (!s || !CATALOG[s.type].custom) button('AR beenden', 'exit', W - 40 - 300, H - 118, 300, 84, { primary: true });
+    this.tex.needsUpdate = true;
+  }
+}
