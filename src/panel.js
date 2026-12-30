@@ -2,7 +2,8 @@
 import * as THREE from 'three';
 import { CATALOG, PALETTES } from './furniture.js';
 
-const W = 1440, H = 1130, INK = '#10292d', CORAL = '#ff6b4a', PAPER = '#ffffff', SOFT = '#e4efee';
+// Der Inhalt beginnt unter der Griffleiste, deren Flächen negative y-Werte haben.
+const W = 1440, HEAD = 110, H = 1130 + HEAD, INK = '#10292d', CORAL = '#ff6b4a', PAPER = '#ffffff', SOFT = '#e4efee';
 const cm = (m) => Math.round(m * 100);
 
 export class Panel {
@@ -14,7 +15,7 @@ export class Panel {
     this.mesh.renderOrder = 5;
   }
   actAt(uv) {
-    const x = uv.x * W, y = (1 - uv.y) * H;
+    const x = uv.x * W, y = (1 - uv.y) * H - HEAD;
     return this.areas.find((a) => x >= a.x && x <= a.x + a.w && y >= a.y && y <= a.y + a.h)?.act ?? null;
   }
   setHover(act) { if (act !== this.hover) { this.hover = act; this.draw(this.state); } }
@@ -31,8 +32,15 @@ export class Panel {
       text(label, x + w / 2, y + h / 2 + 2, 32, !on ? '#8fa5a6' : hov ? INK : primary ? '#fff' : INK, 600, 'center');
       if (on) this.areas.push({ x, y, w, h, act });
     };
-    g.clearRect(0, 0, W, H);
-    rr(0, 0, W, H, 48, PAPER);
+    g.setTransform(1, 0, 0, 1, 0, HEAD);
+    g.clearRect(0, -HEAD, W, H);
+    rr(0, -HEAD, W, H, 48, PAPER);
+    const held = this.hover === 'grab';
+    rr(40, 24 - HEAD, W - 380, 88, 22, held ? CORAL : SOFT);
+    for (let i = 0; i < 6; i++) { g.beginPath(); g.arc(76 + (i % 3) * 20, 58 - HEAD + (i > 2 ? 20 : 0), 5, 0, 7); g.fillStyle = INK; g.fill(); }
+    text('Halten und ziehen verschiebt das Menü', 156, 70 - HEAD, 32, INK, 600);
+    this.areas.push({ x: 40, y: 24 - HEAD, w: W - 380, h: 88, act: 'grab' });
+    button('Ausblenden', 'hide', W - 320, 24 - HEAD, 280, 88);
 
     const cols = 5, gap = 16, tw = (W - 80 - gap * (cols - 1)) / cols, th = 214;
     Object.entries(CATALOG).forEach(([type, d], i) => {
@@ -72,9 +80,10 @@ export class Panel {
       text('Möbel antippen und in den Raum ziehen.', 40, top + 58, 42, INK, 700);
       text('Halten und bewegen verschiebt. Zum Drehen zusätzlich die zweite Hand', 40, top + 120, 32, '#3d5a5e');
       text('zusammenkneifen und seitlich bewegen, oder den Stick benutzen.', 40, top + 164, 32, '#3d5a5e');
-      text('Kurz ins Leere tippen holt dieses Bedienfeld zu dir.', 40, top + 226, 32, '#3d5a5e');
+      text('Menü ausgeblendet? Kurz ins Leere tippen', 40, top + 226, 32, '#3d5a5e');
+      text('oder am Controller A oder X drücken.', 40, top + 270, 32, '#3d5a5e');
     }
-    if (!s || !CATALOG[s.type].custom) button('AR beenden', 'exit', W - 40 - 300, H - 118, 300, 84, { primary: true });
+    if (!s || !CATALOG[s.type].custom) button('AR beenden', 'exit', W - 40 - 300, H - HEAD - 118, 300, 84, { primary: true });
     this.tex.needsUpdate = true;
   }
 }

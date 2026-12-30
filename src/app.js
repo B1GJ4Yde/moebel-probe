@@ -152,6 +152,7 @@ function act(a) {
   if (cmd === 'undo') { if (history.length) load(JSON.parse(history.pop())); return; }
   if (cmd === 'exit') { renderer.xr.getSession()?.end(); return; }
   if (cmd === 'scan') { scanRoom(); return; }
+  if (cmd === 'hide') { hidePanel(); return; }
   if (cmd !== 'add' && cmd !== 'clear' && !sel) return;
   remember();
   if (cmd === 'add') {
@@ -175,7 +176,7 @@ function act(a) {
 // Ein Zeiger ist ein Strahl in Weltkoordinaten: Maus, Controller oder Hand.
 const rc = new THREE.Raycaster();
 const local = new THREE.Ray(), inv = new THREE.Matrix4();
-const makePointer = () => ({ ray: new THREE.Ray(), drag: null, spin: null, pending: null, downAt: 0, hitDist: 0, on: false });
+const makePointer = () => ({ ray: new THREE.Ray(), drag: null, spin: null, pending: null, grab: null, downAt: 0, hitDist: 0, on: false });
 const pointers = { mouse: makePointer(), xr: [makePointer(), makePointer()] };
 
 function pieceHit(p) {
@@ -237,7 +238,7 @@ function down(p) {
   if (inAR && other) { p.spin = { g: other.drag, yaw: other.drag.yaw, at: lateral(p) }; return 'spin'; }
   const ph = panelHit(p), fh = pieceHit(p);
   if (ph && (!fh || ph.distance < fh.distance)) {
-    if (!ph.act) return 'panel';
+    if (!ph.act || ph.act === 'grab') { grabPanel(p, ph.distance); return 'panel'; }
     act(ph.act);
     if (ph.act.startsWith('add:') && sel) p.pending = sel; // aus dem Bedienfeld herausziehen
     return 'panel';
@@ -254,12 +255,13 @@ function move(p) {
       p.drag = { piece: q, dYaw: 0, dPitch: 0, x: q.x, z: q.z, yaw: q.yaw, carried: [], moved: false, before: null };
     }
   }
+  if (p.grab) movePanel(p);
   if (p.spin) p.spin.g.yaw = p.spin.yaw + (lateral(p) - p.spin.at) * 5;
   if (p.drag) updateDrag(p);
 }
 function up(p) {
   const g = p.drag;
-  p.on = false; p.drag = p.pending = p.spin = null;
+  p.on = false; p.drag = p.pending = p.spin = p.grab = null;
   if (g) { if (g.moved && g.before) { history.push(g.before); if (history.length > 40) history.shift(); } refresh(); }
 }
 
@@ -308,7 +310,7 @@ pointers.xr.forEach((p, i) => {
   c.addEventListener('selectstart', () => { read(); p.empty = down(p) === null; });
   c.addEventListener('selectend', () => {
     const tap = p.empty && performance.now() - p.downAt < 350; p.empty = false; up(p);
-    if (tap) { sel = null; placePanel(); refresh(); }
+    if (tap) { sel = null; if (!panelInView()) placePanel(); refresh(); }
   });
 });
 
@@ -322,6 +324,31 @@ function placePanel() {
   panel.mesh.position.set(v.x + Math.sin(a) * 0.95, v.y - 0.22, v.z + Math.cos(a) * 0.95);
   panel.mesh.lookAt(v.x, v.y - 0.05, v.z);
   panel.mesh.visible = true;
+}
+function hidePanel() { panel.mesh.visible = false; for (const p of pointers.xr) p.grab = p.pending = null; }
+// Ein sichtbares Menü bleibt, wo es hingestellt wurde. Nur ein verlorenes wird geholt.
+function panelInView() {
+  if (!panel.mesh.visible) return false;
+  const cam = renderer.xr.getCamera();
+  cam.getWorldPosition(v); cam.getWorldDirection(v2);
+  const to = panel.mesh.position.clone().sub(v);
+  return to.length() < 3 && to.angleTo(v2) < 0.8;
+}
+const headDistance = (p) => Math.max(0.15, renderer.xr.getCamera().getWorldPosition(v).distanceTo(p.ray.origin));
+function grabPanel(p, distance) {
+  for (const q of pointers.xr) q.grab = null;
+  const at = p.ray.at(distance, new THREE.Vector3());
+  p.grab = { distance, reach: headDistance(p), offset: panel.mesh.worldToLocal(at) };
+}
+function movePanel(p) {
+  const g = p.grab, m = panel.mesh;
+  // Arm ausstrecken schiebt das Menü weg, heranziehen holt es näher.
+  const d = THREE.MathUtils.clamp(g.distance * headDistance(p) / g.reach, 0.35, 3);
+  const at = p.ray.at(d, new THREE.Vector3()), head = renderer.xr.getCamera().getWorldPosition(v);
+  const face = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().lookAt(head, at, m.up));
+  m.quaternion.slerp(face, 0.25);
+  m.position.copy(at).sub(g.offset.clone().applyQuaternion(m.quaternion));
+  m.updateMatrixWorld();
 }
 function scanRoom() {
   const s = renderer.xr.getSession();
@@ -399,6 +426,10 @@ function xrFrame(t, frame, dt) {
     p.line.visible = p.dot.visible = show;
     if (!show && !p.on) continue;
     p.read();
+    const menu = !p.src?.hand && !!p.src?.gamepad?.buttons?.[4]?.pressed; // A oder X
+    if (menu && !p.menuHeld) { if (panel.mesh.visible) hidePanel(); else placePanel(); }
+    p.menuHeld = menu;
+    if (p.grab) p.grab.distance = THREE.MathUtils.clamp(p.grab.distance - (p.src?.gamepad?.axes?.[3] ?? 0) * dt, 0.35, 3);
     const stick = p.src?.gamepad?.axes?.[2] ?? 0;
     if (Math.abs(stick) > 0.2) {
       const g = p.drag ?? pointers.xr.find((q) => q.drag)?.drag;
